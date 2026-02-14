@@ -46,6 +46,10 @@ function ghApi(endpoint, method = 'GET', data = null) {
       throw new Error(`gh process exited with code ${result.status}: ${result.stderr}`);
     }
     
+    // Handle empty responses (e.g., DELETE returns 204 No Content)
+    if (!result.stdout || result.stdout.trim() === '') {
+      return {};
+    }
     return JSON.parse(result.stdout);
   } catch (error) {
     console.error(`Error calling GitHub API: ${error.message}`);
@@ -172,21 +176,30 @@ async function run() {
       console.log('No findings to comment on PR diff');
       return;
     }
-    
-    // Check for existing review comments to avoid duplicates
-    const comments = ghApi(`/repos/${context.repo.owner}/${context.repo.repo}/pulls/${context.issue.number}/comments`);
-    
-    // Check if we've already commented on these findings
-    const existingSecurityComments = comments.filter(comment => 
-      comment.user.type === 'Bot' && 
-      comment.body && comment.body.includes('🤖 **Security Issue:')
-    );
-    
-    if (existingSecurityComments.length > 0) {
-      console.log(`Found ${existingSecurityComments.length} existing security comments, skipping to avoid duplicates`);
-      return;
+
+    // Optionally delete existing security comments from the bot before posting new ones
+    // This ensures a clean slate and avoids duplicate/stale comments
+    const deleteExistingComments = process.env.DELETE_EXISTING_COMMENTS === 'true';
+
+    if (deleteExistingComments) {
+      const existingComments = ghApi(`/repos/${context.repo.owner}/${context.repo.repo}/pulls/${context.issue.number}/comments`);
+      const securityComments = existingComments.filter(comment =>
+        comment.user.type === 'Bot' &&
+        comment.body && comment.body.includes('🤖 **Security Issue:')
+      );
+
+      if (securityComments.length > 0) {
+        console.log(`Deleting ${securityComments.length} existing security comments`);
+        for (const comment of securityComments) {
+          try {
+            ghApi(`/repos/${context.repo.owner}/${context.repo.repo}/pulls/comments/${comment.id}`, 'DELETE');
+          } catch (err) {
+            console.error(`Failed to delete comment ${comment.id}:`, err.message);
+          }
+        }
+      }
     }
-        
+
     try {
       // Create a review with all the comments
       const reviewData = {
